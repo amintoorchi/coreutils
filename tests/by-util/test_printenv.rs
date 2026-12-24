@@ -302,3 +302,178 @@ fn test_json_named_variables() {
         ])
     );
 }
+
+#[cfg(all(
+    unix,
+    not(any(target_os = "wasi", target_os = "fuchsia", target_os = "redox"))
+))]
+#[test]
+fn test_duplicate_environment_variables() {
+    use std::ffi::CString;
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    use std::ptr;
+
+    let binary = CString::new(uutests::util::get_tests_binary()).unwrap();
+
+    let argv = [
+        binary.clone(),
+        CString::new("printenv").unwrap(),
+        CString::new("A").unwrap(),
+    ];
+
+    let envp = [CString::new("A=1").unwrap(), CString::new("A=3").unwrap()];
+
+    let mut argv_ptrs: Vec<*const libc::c_char> = argv.iter().map(|arg| arg.as_ptr()).collect();
+    argv_ptrs.push(ptr::null());
+
+    let mut envp_ptrs: Vec<*const libc::c_char> = envp.iter().map(|var| var.as_ptr()).collect();
+    envp_ptrs.push(ptr::null());
+
+    let mut pipe_fds = [0; 2];
+
+    assert_eq!(
+        unsafe { libc::pipe(pipe_fds.as_mut_ptr()) },
+        0,
+        "failed to create pipe"
+    );
+
+    let pid = unsafe { libc::fork() };
+
+    assert!(pid >= 0, "failed to fork");
+
+    if pid == 0 {
+        unsafe {
+            libc::close(pipe_fds[0]);
+
+            if libc::dup2(pipe_fds[1], libc::STDOUT_FILENO) == -1 {
+                libc::_exit(126);
+            }
+
+            libc::close(pipe_fds[1]);
+
+            libc::execve(binary.as_ptr(), argv_ptrs.as_ptr(), envp_ptrs.as_ptr());
+
+            libc::_exit(127);
+        }
+    }
+
+    unsafe {
+        libc::close(pipe_fds[1]);
+    }
+
+    let mut stdout = Vec::new();
+
+    let mut reader = unsafe { File::from_raw_fd(pipe_fds[0]) };
+    reader.read_to_end(&mut stdout).unwrap();
+
+    let mut status = 0;
+
+    assert_eq!(
+        unsafe { libc::waitpid(pid, &mut status, 0) },
+        pid,
+        "failed to wait for child process"
+    );
+
+    assert!(libc::WIFEXITED(status), "printenv did not exit normally");
+
+    assert_eq!(
+        libc::WEXITSTATUS(status),
+        0,
+        "printenv exited with a non-zero status"
+    );
+
+    assert_eq!(
+        stdout, b"1\n3\n",
+        "printenv should print every occurrence of a duplicated environment variable"
+    );
+}
+
+#[cfg(all(
+    feature = "json",
+    unix,
+    not(any(target_os = "wasi", target_os = "fuchsia", target_os = "redox"))
+))]
+#[test]
+fn test_duplicate_environment_variables_json() {
+    use std::ffi::CString;
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    use std::ptr;
+
+    let binary = CString::new(uutests::util::get_tests_binary()).unwrap();
+
+    let argv = [
+        binary.clone(),
+        CString::new("printenv").unwrap(),
+        CString::new("--output-format=json").unwrap(),
+        CString::new("A").unwrap(),
+    ];
+
+    let envp = [CString::new("A=1").unwrap(), CString::new("A=3").unwrap()];
+
+    let mut argv_ptrs: Vec<*const libc::c_char> = argv.iter().map(|arg| arg.as_ptr()).collect();
+    argv_ptrs.push(ptr::null());
+
+    let mut envp_ptrs: Vec<*const libc::c_char> = envp.iter().map(|var| var.as_ptr()).collect();
+    envp_ptrs.push(ptr::null());
+
+    let mut pipe_fds = [0; 2];
+
+    assert_eq!(
+        unsafe { libc::pipe(pipe_fds.as_mut_ptr()) },
+        0,
+        "failed to create pipe"
+    );
+
+    let pid = unsafe { libc::fork() };
+
+    assert!(pid >= 0, "failed to fork");
+
+    if pid == 0 {
+        unsafe {
+            libc::close(pipe_fds[0]);
+
+            if libc::dup2(pipe_fds[1], libc::STDOUT_FILENO) == -1 {
+                libc::_exit(126);
+            }
+
+            libc::close(pipe_fds[1]);
+
+            libc::execve(binary.as_ptr(), argv_ptrs.as_ptr(), envp_ptrs.as_ptr());
+
+            libc::_exit(127);
+        }
+    }
+
+    unsafe {
+        libc::close(pipe_fds[1]);
+    }
+
+    let mut stdout = Vec::new();
+    let mut reader = unsafe { File::from_raw_fd(pipe_fds[0]) };
+    reader.read_to_end(&mut stdout).unwrap();
+
+    let mut status = 0;
+
+    assert_eq!(
+        unsafe { libc::waitpid(pid, &mut status, 0) },
+        pid,
+        "failed to wait for child process"
+    );
+
+    assert!(libc::WIFEXITED(status), "printenv did not exit normally");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+
+    let value: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+
+    assert_eq!(
+        value,
+        serde_json::json!([
+            {"name": "A", "value": "1"},
+            {"name": "A", "value": "3"},
+        ])
+    );
+}

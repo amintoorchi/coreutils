@@ -61,24 +61,33 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let mut error_found = false;
     let ctype = get_ctype_encoding();
+    let mut stdout = std::io::stdout().lock();
+
     for env_var in variables {
         // we silently ignore a=b as variable but we trigger an error
         if env_var.contains('=') {
             error_found = true;
             continue;
         }
-        if let Some(var) = env::var_os(env_var) {
-            let mut stdout = std::io::stdout().lock();
 
-            let var = if let Some(qs) = maybe_quoting_style {
-                escape_name(&var, qs, ctype)
-            } else {
-                var
-            };
+        let mut found = false;
 
-            stdout.write_all_os(&var)?;
-            write!(stdout, "{separator}")?;
-        } else {
+        for (key, value) in env::vars_os() {
+            if key == std::ffi::OsStr::new(&env_var) {
+                found = true;
+
+                let value = if let Some(qs) = maybe_quoting_style {
+                    escape_name(&value, qs, ctype)
+                } else {
+                    value
+                };
+
+                stdout.write_all_os(&value)?;
+                write!(stdout, "{separator}")?;
+            }
+        }
+
+        if !found {
             error_found = true;
         }
     }
